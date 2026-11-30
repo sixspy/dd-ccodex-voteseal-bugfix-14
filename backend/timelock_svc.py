@@ -8,8 +8,9 @@ from pydantic import BaseModel
 
 from auth import current_user, require_roles
 from db import audit, connect, row_to_dict, rows_to_list
-from locks import release, try_acquire
+from locks import cancel_queue_key, release, try_acquire
 from policies import assert_proposal_status, assert_queue_status
+from proposals_svc import leave_queue_on_cancel
 
 router = APIRouter(prefix="/api/timelock", tags=["timelock"])
 
@@ -23,7 +24,14 @@ class QueueIn(BaseModel):
 @router.get("")
 def list_queue(user=Depends(current_user)):
     with connect() as conn:
-        return rows_to_list(conn.execute("SELECT * FROM timelock_queue ORDER BY id DESC").fetchall())
+        rows = conn.execute(
+            "SELECT q.*, p.status AS proposal_status, "
+            "CASE WHEN (q.status IN ('queued','ready')) = (p.status='queued') "
+            "THEN 1 ELSE 0 END AS states_aligned "
+            "FROM timelock_queue q JOIN proposals p ON p.id=q.proposal_id "
+            "ORDER BY q.id DESC"
+        ).fetchall()
+        return rows_to_list(rows)
 
 
 @router.get("/{queue_id}")
@@ -86,15 +94,28 @@ def mark_ready(queue_id: int, user=Depends(require_roles("admin", "delegate"))):
 
 @router.post("/{queue_id}/cancel")
 def cancel_queue(queue_id: int, user=Depends(require_roles("admin", "guardian"))):
+    # 取消回写提案互斥：时锁 cancelled 与提案离队在同一把锁、同一事务内原子落账
+    key = cancel_queue_key(queue_id)
     with connect() as conn:
-        row = conn.execute("SELECT * FROM timelock_queue WHERE id=?", (queue_id,)).fetchone()
-        assert_queue_status(row, "queued", "ready")
-        conn.execute("UPDATE timelock_queue SET status='cancelled' WHERE id=?", (queue_id,))
-        # BUGFIX-14 埋雷：cancel 跳过提案状态回写
-        # conn.execute(
-        #     "UPDATE proposals SET status='cancelled' WHERE id=? AND status='queued'",
-        #     (row["proposal_id"],),
-        # )
-        audit(conn, user["username"], "timelock.cancel", row["code"], "取消时锁")
-        conn.commit()
+        if not try_acquire(conn, key, user["username"], "cancel"):
+            raise HTTPException(409, "取消回写提案互斥：该时锁取消争用中")
+        try:
+            row = conn.execute(
+                "SELECT * FROM timelock_queue WHERE id=?", (queue_id,)
+            ).fetchone()
+            assert_queue_status(row, "queued", "ready")
+            # 甲路径：先落时锁取消，再回写提案离队；任一步失败整笔回滚，正式态零改
+            conn.execute(
+                "UPDATE timelock_queue SET status='cancelled' WHERE id=? AND status IN ('queued','ready')",
+                (queue_id,),
+            )
+            leave_queue_on_cancel(conn, row["proposal_id"], user["username"])
+            audit(conn, user["username"], "timelock.cancel", row["code"], "取消时锁并联动提案离队")
+            # 争用核销单独成段：成功路在同一事务内释放锁并提交
+            release(conn, key, user["username"])
+            conn.commit()
+        except Exception:
+            # 失败路整笔回滚（含锁插入与全部审计痕迹），正式态零改、零留痕
+            conn.rollback()
+            raise
         return get_queue(queue_id, user)

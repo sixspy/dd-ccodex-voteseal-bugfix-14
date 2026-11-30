@@ -30,6 +30,23 @@ window.VSReports = {
         </div>
       </div>
       <p class="msg">合计 {{ funnel.total }}</p>
+      <div class="msg ok" v-if="funnel.reconciliation && funnel.reconciliation.consistent">
+        时锁—提案账实一致：无双态分裂（{{ funnel.reconciliation.split_duals }}）
+      </div>
+      <div v-else>
+        <p class="msg err">时锁—提案账实不符：检出 {{ funnel.reconciliation.split_duals }} 条双态分裂，拒绝假绿</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>时锁号</th><th>时锁态</th><th>提案号</th><th>提案态</th></tr></thead>
+            <tbody>
+              <tr v-for="d in funnel.reconciliation.split_items" :key="d.queue_id">
+                <td>{{ d.queue_code }}</td><td>{{ d.queue_status }}</td>
+                <td>{{ d.proposal_code }}</td><td>{{ d.proposal_status }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
     <div class="panel" v-if="water">
       <h2>时锁水位</h2>

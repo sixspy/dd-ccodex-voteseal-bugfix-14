@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 
 from auth import current_user
 from db import PRODUCT_META, connect
+from reports_svc import queue_proposal_reconciliation
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -23,6 +24,7 @@ def dashboard(user=Depends(current_user)):
         }
         queue_ready = c("SELECT COUNT(*) FROM timelock_queue WHERE status='ready'")
         queue_queued = c("SELECT COUNT(*) FROM timelock_queue WHERE status='queued'")
+        reconciliation = queue_proposal_reconciliation(conn)
         frozen_snaps = c("SELECT COUNT(*) FROM power_snapshots WHERE status='frozen'")
         active_delegates = c("SELECT COUNT(*) FROM delegates WHERE status='active'")
         return {
@@ -36,6 +38,7 @@ def dashboard(user=Depends(current_user)):
             "proposals_by_status": by_status,
             "timelock_queued": queue_queued,
             "timelock_ready": queue_ready,
+            "queue_reconciliation": reconciliation,
             "receipts": c("SELECT COUNT(*) FROM execution_receipts"),
             "vetoes": c("SELECT COUNT(*) FROM veto_records"),
             "open_locks": c("SELECT COUNT(*) FROM resource_locks"),

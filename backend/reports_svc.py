@@ -9,7 +9,34 @@ from db import connect
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
 
-# BUGFIX-14 埋雷：报表把双态当成已清队列假绿
+def queue_proposal_reconciliation(conn) -> dict:
+    """跨表账实对账：时锁条目与提案排队态必须一致，分裂双态点名上报。"""
+    rows = conn.execute(
+        "SELECT q.id AS queue_id, q.code AS queue_code, q.proposal_id AS proposal_id, "
+        "q.status AS queue_status, p.code AS proposal_code, p.status AS proposal_status "
+        "FROM timelock_queue q JOIN proposals p ON p.id=q.proposal_id "
+        "WHERE (q.status IN ('queued','ready') AND p.status!='queued') "
+        "OR (q.status IN ('cancelled','vetoed','executed') AND p.status='queued') "
+        "ORDER BY q.id"
+    ).fetchall()
+    items = [
+        {
+            "queue_id": r["queue_id"],
+            "queue_code": r["queue_code"],
+            "proposal_id": r["proposal_id"],
+            "proposal_code": r["proposal_code"],
+            "queue_status": r["queue_status"],
+            "proposal_status": r["proposal_status"],
+        }
+        for r in rows
+    ]
+    return {
+        "consistent": not items,
+        "split_duals": len(items),
+        "split_items": items,
+    }
+
+
 @router.get("/funnel")
 def proposal_funnel(user=Depends(current_user)):
     stages = [
@@ -33,6 +60,7 @@ def proposal_funnel(user=Depends(current_user)):
         return {
             "stages": [{"status": s, "count": int(counts.get(s, 0))} for s in stages],
             "total": sum(counts.values()),
+            "reconciliation": queue_proposal_reconciliation(conn),
         }
 
 

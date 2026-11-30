@@ -1,6 +1,7 @@
 """SQLite 初始化与种子。"""
 from __future__ import annotations
 
+import itertools
 import json
 import sqlite3
 import time
@@ -24,9 +25,10 @@ PRODUCT_META = {
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
@@ -356,8 +358,12 @@ def rows_to_list(rows) -> list:
     return [row_to_dict(r) for r in rows]
 
 
+_audit_seq = itertools.count(1)
+
+
 def audit(conn: sqlite3.Connection, actor: str, action: str, target: str, detail: str) -> None:
-    code = f"AUD-{int(time.time() * 1000) % 10_000_000:07d}"
+    # 时间戳 + 进程内单调序号：同毫秒连写多条（取消时锁与提案离队联检）也不撞 UNIQUE
+    code = f"AUD-{int(time.time() * 1000) % 10_000_000:07d}-{next(_audit_seq):04d}"
     conn.execute(
         "INSERT INTO audit_logs(code,actor,action,target,detail,created_at) VALUES(?,?,?,?,?,?)",
         (code, actor, action, target, detail, time.time()),

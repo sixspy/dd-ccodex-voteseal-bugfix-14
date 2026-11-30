@@ -1,0 +1,5 @@
+# 运行产物：数据库、字节码缓存
+data/*.db
+__pycache__/
+*.pyc
+.pytest_cache/

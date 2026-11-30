@@ -18,6 +18,11 @@ class LockBody(BaseModel):
     reason: str = ""
 
 
+def cancel_queue_key(queue_id: int) -> str:
+    """取消回写提案互斥键：取消时锁与提案离队共用一把锁。"""
+    return f"timelock-cancel:{queue_id}"
+
+
 def try_acquire(conn, resource_key: str, holder: str, reason: str = "") -> bool:
     existing = conn.execute(
         "SELECT * FROM resource_locks WHERE resource_key=?", (resource_key,)
@@ -26,11 +31,16 @@ def try_acquire(conn, resource_key: str, holder: str, reason: str = "") -> bool:
         return False
     if existing:
         return True
+    # INSERT OR IGNORE + 复核：并发双会话同键争抢时，败方拿到的是冲突行而非 500
     conn.execute(
-        "INSERT INTO resource_locks(resource_key,holder,reason,created_at) VALUES(?,?,?,?)",
+        "INSERT OR IGNORE INTO resource_locks(resource_key,holder,reason,created_at) "
+        "VALUES(?,?,?,?)",
         (resource_key, holder, reason, time.time()),
     )
-    return True
+    row = conn.execute(
+        "SELECT holder FROM resource_locks WHERE resource_key=?", (resource_key,)
+    ).fetchone()
+    return row is not None and row["holder"] == holder
 
 
 def release(conn, resource_key: str, holder: str | None = None) -> None:

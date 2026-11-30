@@ -28,6 +28,12 @@ window.VSDashboard = {
       <h2>骨架</h2>
       <p>{{ d.skeleton }}</p>
       <p class="msg">领域 {{ d.domain }} · {{ d.sub }}</p>
+      <div class="msg ok" v-if="d.queue_reconciliation && d.queue_reconciliation.consistent">
+        时锁—提案账实一致：双态分裂 {{ d.queue_reconciliation.split_duals }} 条
+      </div>
+      <div class="msg err" v-else-if="d.queue_reconciliation">
+        时锁—提案账实不符：{{ d.queue_reconciliation.split_duals }} 条双态分裂待核销
+      </div>
       <h2>提案状态分布</h2>
       <div class="grid-cards">
         <div class="stat" v-for="(v,k) in d.proposals_by_status" :key="k">

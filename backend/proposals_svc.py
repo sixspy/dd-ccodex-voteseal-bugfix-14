@@ -13,6 +13,26 @@ from policies import assert_council_active, assert_proposal_status, assert_snaps
 router = APIRouter(prefix="/api/proposals", tags=["proposals"])
 
 
+def leave_queue_on_cancel(conn, proposal_id: int, actor: str) -> dict:
+    """取消时锁的同事务提案离队回写（voteseal-bugfix-14 甲路径）。
+
+    仅接受仍在 queued 的正式提案；守卫 UPDATE 命中 0 行即抛错，
+    由调用方整笔回滚，保证时锁 cancelled 与提案离队同生共死。
+    """
+    prop = conn.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+    assert_proposal_status(prop, "queued")
+    cur = conn.execute(
+        "UPDATE proposals SET status='cancelled' WHERE id=? AND status='queued'",
+        (proposal_id,),
+    )
+    if cur.rowcount != 1:
+        raise HTTPException(409, "提案离队回写未命中排队态，整笔取消回滚")
+    audit(conn, actor, "proposal.cancel-queue", prop["code"], "取消时锁联动提案离队")
+    return row_to_dict(
+        conn.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+    )
+
+
 class ProposalIn(BaseModel):
     code: str
     council_id: int
